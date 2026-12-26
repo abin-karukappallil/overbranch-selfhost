@@ -1,17 +1,8 @@
-"""
-CLI for editable-mode conversion, for acceptance runs and debugging:
-
-    python -m pdf2latex.editable <pdf> [--out DIR] [--json] [--gates]
-
-Deterministic only (no job system, no LLM polish). With --gates it runs the same compile passes as
-the conversion job (compile with repair → heading calibration → page fit, ``pagefit.finish``)
-through a local pdflatex, then prints the measured gates (also written to DIR/gates.json).
-"""
+"""Generate editable source with python -m pdf2latex.editable PDF [--out DIR] [--json]. Use browser import for verification."""
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import pathlib
 import sys
@@ -26,7 +17,6 @@ def main(argv=None):
     ap.add_argument("pdf")
     ap.add_argument("--out", default=None, help="output directory (default: a temp dir)")
     ap.add_argument("--json", action="store_true", help="print the structure summary as JSON")
-    ap.add_argument("--gates", action="store_true", help="compile and print the measured gates")
     ap.add_argument("--max-pages", type=int, default=50)
     args = ap.parse_args(argv)
 
@@ -43,25 +33,6 @@ def main(argv=None):
         print(f"Wrote {out/'main.tex'}  ({summary['blocks']} blocks, "
               f"{summary['headings']} headings, {summary['lists']} lists, "
               f"{summary['tables']} tables, {summary['figures']} figures)")
-    if args.gates:
-        from . import pagefit as PF
-        ctx = R.EditCtx(out_dir=out)
-        tex, _lm, pdf, info = asyncio.run(PF.finish(ctx, extract, dm, tex, lm, PF.async_sync_compile))
-        (out / "main.tex").write_text(tex, encoding="utf-8")
-        if pdf is None:
-            print("COMPILE FAILED", file=sys.stderr)
-            return 1
-        (out / "main.pdf").write_bytes(pdf)
-        from ..config import get_settings
-        from . import gates as G
-        res = G.run_gates(extract, dm, tex, pdf, get_settings(), out_dir=out)
-        res["compiles"] = info.get("compiles")
-        res["fit"] = info.get("fit")
-        summary = {k: v for k, v in res.items() if k != "page_coverage"}
-        (out / "gates.json").write_text(json.dumps(summary, indent=2, default=str))
-        print(json.dumps({"gates": res["gates"], "style": res["style"], "lint": res["lint"],
-                          "page_start": {k: res["page_start"][k] for k in ("score", "misplaced", "spilled")},
-                          "compiles": res["compiles"], "failed": res["failed"]}, indent=2, default=str))
     doc.close()
     return 0
 

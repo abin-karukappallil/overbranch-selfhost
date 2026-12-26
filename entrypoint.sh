@@ -67,8 +67,8 @@ if [ -x "/app/bin/gemini-web2api" ]; then
     WEB2API_PID=$!
 fi
 
-# 6. Start FastAPI LaTeX Backend on port 8000
-echo "-> Starting FastAPI LaTeX Backend (0.0.0.0:${BACKEND_PORT:-8000})..."
+# 6. Start FastAPI Backend on port 8000
+echo "-> Starting FastAPI Backend (0.0.0.0:${BACKEND_PORT:-8000})..."
 cd /app/backend
 (
     UVICORN_PID=""
@@ -108,7 +108,7 @@ echo "       OverBranch Self-Host is running successfully!        "
 echo "============================================================"
 echo ""
 echo "  • Web Editor Workspace:  http://localhost:3000"
-echo "  • TeX Engine API:        http://localhost:8000"
+echo "  • Project API:        http://localhost:8000"
 echo "  • Gemini Web2API Proxy:  http://localhost:8081"
 echo ""
 echo "============================================================"

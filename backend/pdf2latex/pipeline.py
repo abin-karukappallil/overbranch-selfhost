@@ -25,7 +25,6 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
-from compile_queue import CompileQueueFullError, compile_queue
 from compiler import compile_latex
 
 from . import jobs
@@ -74,8 +73,6 @@ PAGE_COMPILE_TIMEOUT = 90
 OVERFLOW_PENALTY = 0.9
 FALLBACK_MARGIN = 0.03  # the positioned layout rescues an unacceptable page only when clearly closer
 EXTRA_TOLERANCE = 0.05  # invented words tolerated, as a share of the page's source words
-QUEUE_RETRIES = 6       # compile_queue already waits COMPILE_QUEUE_TIMEOUT for a slot on each try
-QUEUE_BACKOFF_MAX_S = 8.0
 MODES = ("exact", "editable")  # "exact" = coordinate-faithful; "editable" = reflowed semantic LaTeX
 
 
@@ -206,7 +203,7 @@ def _files_for(ctx: Ctx, tex: str) -> List[Dict[str, str]]:
 
 async def compile_tex(ctx: Ctx, tex: str, timeout_s: int) -> Tuple[Optional[bytes], str]:
     """
-    Compiles with pdfLaTeX through the shared compile queue. Returns (pdf bytes or None, log).
+    Compiles with pdfLaTeX in the initiating browser. Returns (pdf bytes or None, log).
     Strict: a PDF produced despite TeX errors, or a reference to a missing image, counts as a failure.
     """
     missing = [rel for rel in referenced_files(tex) if not (ctx.out_dir / rel).is_file()]
@@ -214,19 +211,7 @@ async def compile_tex(ctx: Ctx, tex: str, timeout_s: int) -> Tuple[Optional[byte
         return None, "\n".join(f"! LaTeX Error: File `{rel}' not found (use the exact file paths from the facts)."
                                for rel in missing)
     files = _files_for(ctx, tex)
-    res = None
-    for attempt in range(QUEUE_RETRIES):
-        try:
-            res = await compile_queue.submit(
-                compile_latex, latex_code=tex, engine="pdflatex", files=files,
-                project_id=None, timeout_seconds=timeout_s, persist_synctex=False,
-                allow_recovery=False,  # the model fixes the errors; patch-and-retry is wasted here
-            )
-            break
-        except CompileQueueFullError:
-            await asyncio.sleep(min(QUEUE_BACKOFF_MAX_S, 1.5 * (attempt + 1)))
-    if res is None:
-        return None, "Compile queue is saturated."
+    res = await asyncio.to_thread(compile_latex, job_id=ctx.job_id, latex_code=tex, engine="pdflatex", files=files, timeout_seconds=timeout_s)
     log = res.get("raw_log") or res.get("error_log") or res.get("log") or ""
     errors = res.get("errors")
     if res.get("success") and res.get("pdf_base64") and errors == []:
@@ -261,7 +246,8 @@ def _log_errors(log: str, limit: int = 2500) -> str:
 
 
 def _tex_available() -> bool:
-    return bool(shutil.which("latexmk") or shutil.which("pdflatex"))
+    from compiler import browser_id
+    return bool(browser_id.get())
 
 
 def _page_count(pdf: bytes) -> int:
@@ -714,7 +700,7 @@ async def run_conversion(job_id: str, pdf_bytes: bytes, project_id: str,
             report.warnings.append("No LLM is configured for the AI copilot (GEMINI_WEB2API_*): every page uses the "
                                    "deterministic positioned layout.")
         if not has_tex:
-            report.warnings.append("No pdfLaTeX on the server: the LaTeX is generated but not compiled or verified.")
+            raise RuntimeError("Open the browser importer to verify this conversion.")
 
         geom = page_geometry(extract)
         colors = collect_colors(extract)

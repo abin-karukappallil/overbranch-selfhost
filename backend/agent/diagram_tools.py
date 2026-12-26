@@ -321,14 +321,14 @@ def _verify_tikz(wrapped: str) -> Tuple[bool, List[str]]:
     try:
         import compiler
     except Exception:
-        return True, []  # cannot verify → accept best effort
+        return False, ["Verification unavailable"]
     doc = _VERIFY_PREAMBLE + "\\begin{document}\n" + wrapped + "\n\\end{document}\n"
     try:
         r = compiler.compile_latex(doc, engine="pdflatex", persist_synctex=False,
                                    allow_recovery=False, pre_heal=True)
     except Exception as e:  # pragma: no cover
         logger.debug(f"diagram verify compile raised: {e}")
-        return True, []
+        return False, [str(e)]
     errs = r.get("errors") or []
     msgs = [str(e.get("error", e)) if isinstance(e, dict) else str(e) for e in errs]
     return (bool(r.get("success")) and not errs), msgs

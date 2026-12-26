@@ -26,3 +26,5 @@ backend/bench/editable
 package-lock.json
 bin/gemini-web2api*
 C:*
+!public/browser-tex/runtime/**/*.tar.gz
+!public/browser-tex/runtime/*.tar.gz

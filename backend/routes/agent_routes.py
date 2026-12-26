@@ -484,6 +484,8 @@ async def agent_run(
             sentinel = object()
 
             def producer():
+                from compiler import cancel_token
+                cancel_token.set(token)
                 try:
                     for event in stream_agent(
                         user_instruction=req.user_prompt,
@@ -519,7 +521,7 @@ async def agent_run(
             from pdf2latex.runner import bind_loop
             bind_loop(loop)
 
-            producer_task = loop.run_in_executor(None, producer)
+            producer_task = asyncio.create_task(asyncio.to_thread(producer))
 
             while True:
                 try:

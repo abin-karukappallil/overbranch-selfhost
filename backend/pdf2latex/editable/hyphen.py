@@ -12,7 +12,7 @@ point its patterns allow, so a break the patterns don't allow was a real hyphen.
 from __future__ import annotations
 
 import re
-import subprocess
+from latex_layout.metrics import runtime_asset
 from functools import lru_cache
 from typing import Dict, Iterable, Optional, Set, Tuple
 
@@ -23,10 +23,9 @@ LEFT_MIN, RIGHT_MIN = 2, 3        # \lefthyphenmin / \righthyphenmin of LaTeX's 
 @lru_cache(maxsize=1)
 def _patterns() -> Optional[Tuple[Dict[str, Tuple[int, ...]], Dict[str, Set[int]]]]:
     try:
-        path = subprocess.run(["kpsewhich", "hyphen.tex"], capture_output=True, text=True,
-                              timeout=10).stdout.strip()
+        path = runtime_asset("hyphen.tex")
         text = open(path, encoding="latin-1").read() if path else ""
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         return None
     text = re.sub(r"%.*", "", text)
     pm = re.search(r"\\patterns\{([^}]*)\}", text)

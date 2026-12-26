@@ -223,6 +223,8 @@ async def start_conversion(
 @router.get("/api/convert/pdf/{job_id}")
 async def get_conversion(job_id: str, auth: Dict[str, Any] = Depends(get_current_user_or_guest)):
     state = _owned_job(job_id, auth)
+    from compiler import update_job_browser
+    update_job_browser(job_id)
     # On the loop thread, not a worker thread: start_job needs the running loop to schedule onto.
     state = _resume_if_interrupted(job_id, state)
     return jobs.public_view(state)
@@ -321,6 +323,8 @@ async def cancel_conversion_job(
     """Cancels an active or stuck conversion job for the owner."""
     state = _owned_job(job_id, auth)
     from pdf2latex.runner import cancel_job
+    from compiler import update_job_browser
+    update_job_browser(job_id, cancel=True)
     cancelled = cancel_job(job_id)
     if not cancelled:
         await asyncio.to_thread(jobs.update_job, job_id, status="cancelled", message="Conversion cancelled by user.")

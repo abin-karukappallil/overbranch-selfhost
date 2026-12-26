@@ -4,6 +4,13 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   compress: true,
   poweredByHeader: false,
+  async headers() {
+    const embedderPolicy = { key: "Cross-Origin-Embedder-Policy", value: "credentialless" };
+    return [
+      { source: "/editor/:path*", headers: [{ key: "Cross-Origin-Opener-Policy", value: "same-origin" }, embedderPolicy] },
+      { source: "/browser-tex/:path*", headers: [embedderPolicy] },
+    ];
+  },
   turbopack: {
     root: __dirname,
   },

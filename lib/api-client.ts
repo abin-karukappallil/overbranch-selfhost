@@ -79,6 +79,10 @@ export async function authFetch(
 ): Promise<Response> {
   const authHeaders = await getAuthHeaders();
   const mergedHeaders = new Headers(init?.headers || {});
+  if (typeof window !== "undefined" && /\/api\/(agent\/run|convert\/pdf)/.test(String(input))) {
+    const { verificationChannel } = await import("./browser-tex/verification");
+    mergedHeaders.set("X-OB-Browser", verificationChannel());
+  }
 
   for (const [key, value] of Object.entries(authHeaders)) {
     if (!mergedHeaders.has(key)) {

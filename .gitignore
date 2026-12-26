@@ -9,8 +9,8 @@
 !.yarn/plugins
 !.yarn/releases
 !.yarn/versions
-/backend/tests/
-backend/tests/
+/backend/tests/*
+!/backend/tests/test_browser_only.py
 /backend/.pytest_cache/
 backend/.pytest_cache/
 .pytest_cache/
@@ -88,3 +88,4 @@ bin/*.zip
 
 # Logs
 *.log
+/public/browser-tex/runtime/

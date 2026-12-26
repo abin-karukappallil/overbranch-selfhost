@@ -64,6 +64,11 @@ import { applyTextToEditor, computeLineEdits } from "@/lib/collab/text-diff";
 import { collabLog } from "@/lib/collab/log";
 import { authClient } from "@/lib/auth-client";
 import { PDFViewer, type PDFViewerRefHandle } from "@/components/editor/PDFViewer";
+import { BrowserTexSettings } from "@/components/editor/BrowserTexSettings";
+import { BrowserCompileLog } from "./BrowserCompileLog";
+import { useBrowserTex } from "@/components/editor/useBrowserTex";
+import { browserProjectAccessDenied } from "@/lib/browser-tex/client";
+import type { BrowserTexWorker, SourcePosition, SyncPoint } from "@/lib/browser-tex/client";
 import type { PDFViewerViewState } from "@/components/extend/pdf-viewer";
 import { readStoredView } from "@/lib/pdf-view-state";
 import { CompileSplitButton, isTexEngine, type TexEngine } from "@/components/editor/CompileToolbar";
@@ -90,7 +95,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { classifyCompileResponse, nextRetryDelay, type CompileOutcome } from "@/lib/compile-retry";
 import { trpc, trpcClient } from "@/trpc/client";
 import { pickLine, pickOccurrence, pickWithinLine } from "@/lib/pdf-sync";
 import { COARSE_POINTER_QUERY, shouldSendOnEnter } from "@/lib/chat-input";
@@ -123,6 +127,12 @@ const SHOW_EDIT_DEBUG = process.env.NODE_ENV !== "production";
 const MODEL_OUTAGE_MESSAGE = "Model outage — please retry.";
 // How long the agent stream may be completely silent before the client gives up on it. The backend
 // sends a keep-alive every 3s, so a live run never gets near this.
+const AUXILIARY_EXT_REGEX = /\.(aux|lof|lot|toc|log|out|synctex(\.gz)?|fls|fdb_latexmk|nav|snm|vrb|bcf|run\.xml|blg|idx|ind|ilg|glo|gls|glg|acn|acr|alg|nlo|nls|nlg|ist|dvi|xdv)$/i;
+
+function isAuxiliaryFilePath(path: string | null | undefined): boolean {
+  if (!path) return false;
+  return AUXILIARY_EXT_REGEX.test(path.trim());
+}
 const AGENT_IDLE_TIMEOUT_MS = 60_000;
 
 const BACKEND_URL = (process.env.NEXT_PUBLIC_BACKEND_URL || process.env.BACKEND_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -309,25 +319,6 @@ export function repairSharedEditHistoryIds<T extends { historyEntryId?: string }
   );
 }
 
-/**
- * Non-error notes the compiler attaches to a SUCCESSFUL compile: `notices` (strings) and
- * diagnostics of type "FONT" (severity "warning"), de-duplicated.
- */
-function collectCompileNotices(body: any): string[] {
-  const out: string[] = [];
-  const add = (v: unknown) => {
-    const t = typeof v === "string" ? v.trim() : "";
-    if (t && !out.includes(t)) out.push(t);
-  };
-  if (Array.isArray(body?.notices)) body.notices.forEach(add);
-  if (Array.isArray(body?.diagnostics)) {
-    for (const d of body.diagnostics) {
-      if (d && d.type === "FONT") add(d.message);
-    }
-  }
-  return out;
-}
-
 export function EditorLayout({
   projectId,
   isGuest: propIsGuest,
@@ -345,17 +336,15 @@ export function EditorLayout({
   const [activeFilePath, setActiveFilePath] = useState("main.tex");
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [isCompiling, setIsCompiling] = useState(false);
-  // True while a compile is waiting out a 429 backoff rather than running TeX.
-  const [compileBusy, setCompileBusy] = useState(false);
   const [engine, setEngineState] = useState<TexEngine>("pdfLaTeX");
   // The engine is remembered per project (a XeLaTeX document stays XeLaTeX).
   const engineStorageKey = `overbranch:engine:${projectId || "default"}`;
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(engineStorageKey);
-      if (isTexEngine(saved)) setEngineState(saved);
+      setEngineState(isTexEngine(saved) ? saved : "pdfLaTeX");
     } catch {
-      // Storage blocked (private window, sandboxed iframe): keep the default.
+      setEngineState("pdfLaTeX");
     }
   }, [engineStorageKey]);
   const setEngine = useCallback(
@@ -369,7 +358,19 @@ export function EditorLayout({
     },
     [engineStorageKey]
   );
-  const [pdfBase64, setPdfBase64] = useState<string | null>(null);
+  const [compiledPdf, setCompiledPdf] = useState<{
+    data: string | Blob;
+    browser?: { worker: BrowserTexWorker; buildId: number; sync: boolean };
+  } | null>(null);
+  const compileRunRef = useRef<AbortController | null>(null);
+  useEffect(() => () => compileRunRef.current?.abort(), [projectId]);
+  const resolvePdfSync = useCallback(async (point: SyncPoint): Promise<SourcePosition | null> => {
+    if (compiledPdf?.browser) {
+      const { worker, buildId, sync } = compiledPdf.browser;
+      return sync ? worker.sync(buildId, point) : null;
+    }
+    return null;
+  }, [compiledPdf, projectId]);
   const [errorLog, setErrorLog] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
   // Selections pinned to the next chat message with "@ Mention".
@@ -561,6 +562,14 @@ export function EditorLayout({
   const pendingJumpRef = useRef<{ line: number; col?: number; matchRange?: any; timestamp: number } | null>(null);
   const [isPresentationMode, setIsPresentationMode] = useState<boolean>(false);
   const forwardSyncTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const currentBuild = useRef(compiledPdf?.browser);
+  useEffect(() => {
+    currentBuild.current = compiledPdf?.browser;
+    return () => {
+      if (forwardSyncTimerRef.current) clearTimeout(forwardSyncTimerRef.current);
+    };
+  }, [compiledPdf]);
 
   // Global Presentation Mode Shortcut (Ctrl + Alt + P)
   useEffect(() => {
@@ -855,8 +864,7 @@ export function EditorLayout({
       return;
     }
 
-    trpcClient.synctex.backward
-      .mutate({ projectId, page: anchor.page, x: anchor.x, y: anchor.y })
+    resolvePdfSync({ page: anchor.page, x: anchor.x, y: anchor.y })
       .then((data) => {
         jumpToSelectedPdfText(trimmed, data?.line ?? null, data?.file ?? null,
           anchor.xFraction ?? null);
@@ -1005,6 +1013,19 @@ export function EditorLayout({
   // about the user is hardcoded or supplied by the collaboration layer itself.
   const { data: authSession } = authClient.useSession();
   const collabUser = authSession?.user;
+  const browserTex = useBrowserTex(projectId, collabUser?.id);
+  useEffect(() => {
+    setCompiledPdf(null);
+  }, [browserTex.worker]);
+  const compilerControls = browserTex.enabled ? {
+    onShowLog: browserTex.report ? () => browserTex.setLogOpen(true) : undefined,
+    onManage: () => void browserTex.showSetup(),
+    onCancel: () => {
+      compileRunRef.current?.abort();
+      browserTex.cancel();
+    },
+    progress: browserTex.progress,
+  } : undefined;
 
   const collabMirrorTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -1997,7 +2018,20 @@ export function EditorLayout({
     editor.onDidChangeCursorPosition((e: any) => {
       if (e.position) {
         lastPositionRef.current = e.position;
+        const build = currentBuild.current;
+        if (!build?.sync || isReverseSyncingRef.current || !editor.hasTextFocus()) return;
+        const file = activeFilePathRef.current;
+        if (forwardSyncTimerRef.current) clearTimeout(forwardSyncTimerRef.current);
+        forwardSyncTimerRef.current = setTimeout(async () => {
+          const point = await build.worker.forward(build.buildId, file, e.position.lineNumber).catch(() => null);
+          if (point && currentBuild.current === build && activeFilePathRef.current === file && !isReverseSyncingRef.current)
+            pdfViewerRef.current?.scrollToDestination(point.page, point.x, point.y, 200, 16);
+        }, 400);
       }
+    });
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+      void editorActionsRef.current?.compile(editor.getValue());
     });
 
     // Register Ctrl+S / Cmd+S save shortcut inside Monaco Editor
@@ -2098,88 +2132,80 @@ export function EditorLayout({
   };
 
   const handleCompile = async (currentCodeOverride?: string) => {
+    if (compileRunRef.current) return;
     const targetCode = currentCodeOverride ?? currentDocumentText();
-    if (!targetCode) return;
+    const run = new AbortController();
+    compileRunRef.current = run;
+    const activePath = isAuxiliaryFilePath(activeFilePath) ? (projectMainFile || "main.tex") : (activeFilePath || "main.tex");
+    const activeBufferReady = loadedFilePathRef.current === activeFilePath;
     setIsCompiling(true);
-    setCompileBusy(false);
     setErrorLog(null);
-    // One toast id for the whole retry sequence, so retries update a single
-    // toast rather than stacking (M8).
-    const busyToastId = "compile-busy";
     try {
-      let attempt = 0;
-      for (;;) {
-        let outcome: CompileOutcome;
+      {
         try {
-          const res = await authFetch(`${BACKEND_URL}/api/compile`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              latex_code: targetCode,
-              project_id: projectId || "",
-              engine: engine,
-              // Compile the PROJECT's main document, with the open tab's text
-              // overlaid at its own path — so an imported multi-file project
-              // builds the real main.tex, not whatever file happens to be open.
-              active_file: activeFilePath || "main.tex",
-              active_text: targetCode,
-            }),
+          const result = await browserTex.compile(engine, (existing) => {
+            const live = collab.getLoadedTexts();
+            for (const [path, file] of fileContentCacheRef.current) {
+              if (existing.has(path) && !live.has(path)) live.set(path, file.content);
+            }
+            for (const path of live.keys()) {
+              if (!existing.has(path)) live.delete(path);
+            }
+            if (!isAuxiliaryFilePath(activeFilePath) && (activeBufferReady || currentCodeOverride !== undefined)) {
+              const current = activeFilePathRef.current === activeFilePath
+                ? getActiveEditor()?.getModel?.()?.getValue?.()
+                : undefined;
+              live.set(activePath, currentCodeOverride ?? current ?? live.get(activePath) ?? targetCode);
+            }
+            return live;
           });
-          const data = await res.json().catch(() => null);
-          outcome = classifyCompileResponse(res.status, data);
-        } catch {
-          outcome = {
-            kind: "network",
-            message: "Network error or Python backend is not running.",
-          };
-        }
-
-        if (outcome.kind === "ok") {
-          // A PDF was produced: show it, and nothing else. TeX's recoverable
-          // complaints in nonstopmode are not surfaced as a warning band.
-          toast.dismiss(busyToastId);
-          setPdfBase64(outcome.body.pdf_base64);
-          // Server-side font substitution is information, never an error: the PDF is already
-          // showing; this only says which fonts were swapped (and how to keep the originals).
-          const compileNotices = collectCompileNotices(outcome.body);
-          if (compileNotices.length > 0) {
-            toast.info("Fonts substituted", {
-              id: "compile-font-notice",
-              description: compileNotices.join(" "),
-              duration: 12000,
+          if (!result || run.signal.aborted) return;
+          const pdf = result.pdf;
+          if (pdf) {
+            setCompiledPdf((previous) => result.reused && previous?.browser?.worker === browserTex.worker &&
+              previous.browser.buildId === result.buildId ? previous : {
+              data: new Blob([pdf], { type: "application/pdf" }),
+              browser: { worker: browserTex.worker, buildId: result.buildId, sync: result.sync },
+            });
+          } else {
+            setErrorLog(result.log);
+            toast.error("Browser compilation failed.", {
+              action: { label: "TeX environments", onClick: () => void browserTex.showSetup() },
             });
           }
-          return;
-        }
-        if (outcome.kind === "busy") {
-          // The server is queueing work, not rejecting the LaTeX: never touch errorLog.
-          const delay = nextRetryDelay(attempt);
-          if (delay === null) {
-            toast.dismiss(busyToastId);
-            toast.error("Server is busy. Try again in a moment.");
-            return;
+        } catch (error) {
+          if (run.signal.aborted) return;
+          const message = error instanceof Error ? error.message : String(error);
+          setErrorLog(message);
+          if (browserProjectAccessDenied(error)) {
+            setCompiledPdf(null);
+            toast.error(message);
+          } else {
+            toast.error("Browser compiler is unavailable.", {
+              description: message,
+              action: { label: "TeX environments", onClick: () => void browserTex.showSetup() },
+            });
           }
-          attempt += 1;
-          setCompileBusy(true);
-          toast.loading("Server busy \u2014 retrying\u2026", { id: busyToastId });
-          await new Promise((resolve) => setTimeout(resolve, delay));
-          continue;
-        }
-        toast.dismiss(busyToastId);
-        if (outcome.kind === "failed") {
-          setErrorLog(outcome.errorLog);
-          toast.error("LaTeX compilation failed.");
-        } else {
-          setErrorLog(outcome.message);
-          toast.error("Failed to connect to backend compiler.");
         }
         return;
       }
     } finally {
-      setCompileBusy(false);
-      setIsCompiling(false);
+      if (compileRunRef.current === run) {
+        compileRunRef.current = null;
+        setIsCompiling(false);
+      }
     }
   };
+
+  const initialPreview = useRef<string | null>(null);
+  useEffect(() => {
+    if (!projectId || !code.trim() || initialPreview.current === projectId || loadedFilePathRef.current !== activeFilePath) return;
+    const timer = setTimeout(() => {
+      initialPreview.current = projectId;
+      void editorActionsRef.current?.compile();
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [projectId, code, activeFilePath]);
 
   editorActionsRef.current = { save: saveDocument, compile: handleCompile };
 
@@ -3472,9 +3498,9 @@ export function EditorLayout({
           <CompileSplitButton
             onCompile={() => handleCompile()}
             isCompiling={isCompiling}
-            busy={compileBusy}
             engine={engine}
             onEngineChange={setEngine}
+            compiler={compilerControls}
           />
         </div>
 
@@ -3509,9 +3535,9 @@ export function EditorLayout({
           <CompileSplitButton
             onCompile={() => handleCompile()}
             isCompiling={isCompiling}
-            busy={compileBusy}
             engine={engine}
             onEngineChange={setEngine}
+            compiler={compilerControls}
             compact
           />
         </div>
@@ -3798,7 +3824,8 @@ export function EditorLayout({
             <div className="flex-1 h-full min-w-0 max-w-full w-full flex flex-col overflow-hidden">
               <PDFViewer
                 ref={pdfViewerRef}
-                pdfBase64={pdfBase64}
+                pdf={compiledPdf?.data ?? null}
+                resolveSync={resolvePdfSync}
                 isCompiling={isCompiling}
                 onRecompile={() => handleCompile()}
                 onAskAiToFix={handleAskAiToFix}
@@ -4088,7 +4115,8 @@ export function EditorLayout({
             <div className="flex-1 min-w-0 bg-slate-100 dark:bg-[#0E0F12] flex flex-col h-full border-l border-slate-200 dark:border-[#282A30] overflow-hidden relative min-h-0">
               <PDFViewer
                 ref={pdfViewerRef}
-                pdfBase64={pdfBase64}
+                pdf={compiledPdf?.data ?? null}
+                resolveSync={resolvePdfSync}
                 isCompiling={isCompiling}
                 onRecompile={() => handleCompile()}
                 onAskAiToFix={handleAskAiToFix}
@@ -4111,7 +4139,8 @@ export function EditorLayout({
         <div className={`flex-1 flex flex-col bg-slate-100 dark:bg-[#0E0F12] overflow-hidden min-h-0 ${activeMobileTab === "pdf" ? "flex" : "hidden"}`}>
           <PDFViewer
             ref={pdfViewerRef}
-            pdfBase64={pdfBase64}
+            pdf={compiledPdf?.data ?? null}
+            resolveSync={resolvePdfSync}
             isCompiling={isCompiling}
             onRecompile={() => handleCompile()}
             onAskAiToFix={handleAskAiToFix}
@@ -4354,6 +4383,11 @@ export function EditorLayout({
         <ApiSettingsModal onClose={() => setIsApiSettingsOpen(false)} />
       )}
 
+      {browserTex.enabled && !browserTex.packageProgress && browserTex.logOpen && browserTex.report && (
+        <BrowserCompileLog report={browserTex.report} onClose={() => browserTex.setLogOpen(false)} />
+      )}
+      {browserTex.enabled && <BrowserTexSettings compiler={browserTex} />}
+      {browserTex.progress && !browserTex.open && <span className="sr-only" role="status">{browserTex.progress}</span>}
       <ImportPdfDialog
         open={pdfImportOpen}
         onOpenChange={(open) => {
