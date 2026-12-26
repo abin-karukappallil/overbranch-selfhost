@@ -180,7 +180,7 @@ def _read_marker(project_id: str) -> Optional[str]:
 def _read_default_branch(project_id: str) -> Optional[str]:
     try:
         sb = get_supabase_client()
-        res = sb.table("projects").select("default_branch").eq("id", project_id).limit(1).execute()
+        res = sb.table("projects").select("default_branch").eq("id", project_id).execute()
         rows = res.data or []
         if rows:
             return _clean_rel(rows[0].get("default_branch"))
@@ -947,3 +947,19 @@ def delete_project_file(
     return {"success": True, "project_id": project_id, "file_path": file_path}
 
 
+AUXILIARY_EXTENSIONS = frozenset({
+    ".aux", ".lof", ".lot", ".toc", ".log", ".out", ".synctex", ".synctex.gz",
+    ".fls", ".fdb_latexmk", ".nav", ".snm", ".vrb", ".bcf", ".run.xml",
+    ".blg", ".idx", ".ind", ".ilg", ".glo", ".gls", ".glg",
+    ".acn", ".acr", ".alg", ".nlo", ".nls", ".nlg", ".ist", ".dvi", ".xdv"
+})
+
+
+def is_auxiliary_file(file_path: Optional[str]) -> bool:
+    if not file_path:
+        return False
+    lower = str(file_path).strip().lower()
+    if lower.endswith(".synctex.gz"):
+        return True
+    ext = Path(lower).suffix
+    return ext in AUXILIARY_EXTENSIONS
