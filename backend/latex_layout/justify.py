@@ -29,9 +29,6 @@ from __future__ import annotations
 
 import logging
 import re
-import shutil
-import subprocess
-import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -81,30 +78,13 @@ def tex_probe(preamble: str, fragments: List[str], extra_files: Optional[Dict[st
     the document's \\textwidth / \\linewidth, all in pt. None when pdflatex is
     unavailable or the probe fails to run.
     """
-    if not shutil.which("pdflatex"):
-        return None
     body = ["\\makeatletter\\newlength\\obprobew\\makeatother"]
     for i, frag in enumerate(fragments):
         body.append(f"\\settowidth\\obprobew{{\\mbox{{{frag}}}}}\\typeout{{OB-W{i}=\\the\\obprobew}}")
     body.append("\\typeout{OB-TW=\\the\\textwidth}\\typeout{OB-LW=\\the\\linewidth}")
     src = preamble.rstrip() + "\n\\begin{document}\n" + "\n".join(body) + "\n\\end{document}\n"
-    with tempfile.TemporaryDirectory() as d:
-        for name, content in (extra_files or {}).items():
-            p = Path(d) / name
-            if ".." in Path(name).parts:
-                continue
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content)
-        (Path(d) / "probe.tex").write_text(src)
-        try:
-            proc = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-draftmode", "probe.tex"],
-                                 cwd=d, capture_output=True, timeout=timeout)
-            out = proc.stdout
-            if isinstance(out, bytes):
-                out = out.decode("utf-8", errors="replace")
-        except Exception as e:
-            logger.debug(f"TeX probe failed: {e}")
-            return None
+    from compiler import probe
+    out = probe(src, extra_files, timeout)
     vals: Dict[str, float] = {}
     for m in re.finditer(r"OB-(W\d+|TW|LW)=([0-9.]+)pt", out):
         vals[m.group(1)] = float(m.group(2))
@@ -130,28 +110,11 @@ def probe_page_geometry(preamble: str, extra_files: Optional[Dict[str, str]] = N
     Returns {left, top, right, bottom, text_width, text_height}, or None when
     pdflatex is unavailable or the probe fails.
     """
-    if not shutil.which("pdflatex"):
-        return None
     names = ("textwidth", "textheight", "oddsidemargin", "topmargin", "headheight", "headsep")
     body = "\n".join(f"\\typeout{{OB-G-{n}=\\the\\{n}}}" for n in names)
     src = preamble.rstrip() + "\n\\begin{document}\n" + body + "\n\\end{document}\n"
-    with tempfile.TemporaryDirectory() as d:
-        for name, content in (extra_files or {}).items():
-            if ".." in Path(name).parts:
-                continue
-            fp = Path(d) / name
-            fp.parent.mkdir(parents=True, exist_ok=True)
-            fp.write_text(content)
-        (Path(d) / "geom.tex").write_text(src)
-        try:
-            proc = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-draftmode", "geom.tex"],
-                                  cwd=d, capture_output=True, timeout=timeout)
-            out = proc.stdout
-            if isinstance(out, bytes):
-                out = out.decode("utf-8", errors="replace")
-        except Exception as e:
-            logger.debug(f"Geometry probe failed: {e}")
-            return None
+    from compiler import probe
+    out = probe(src, extra_files, timeout)
     vals: Dict[str, float] = {}
     for m in re.finditer(r"OB-G-([a-z]+)=(-?[0-9.]+)pt", out):
         vals[m.group(1)] = float(m.group(2)) * PT_TO_BP
