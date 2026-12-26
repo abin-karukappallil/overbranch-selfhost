@@ -32,7 +32,8 @@ logger = logging.getLogger("pdf2latex.editable")
 
 @dataclass
 class EditCtx:
-    """Minimal context for reusing pipeline.compile_tex (it only needs out_dir and b64)."""
+    """Browser verification context for the editable conversion job."""
+    job_id: str
     out_dir: Path
     b64: Dict[str, str] = field(default_factory=dict)
 
@@ -291,14 +292,14 @@ async def run_editable(job_id: str, pdf_bytes: bytes, project_id: str, overwrite
         has_tex = _tex_available()
         report.llm_used = llm_available() and settings.editable_polish
         if not has_tex:
-            report.warnings.append("No pdfLaTeX on the server: the LaTeX is generated but not compiled or verified.")
+            raise RuntimeError("Open the browser importer to verify this conversion.")
 
-        ctx = EditCtx(out_dir=out_dir)
+        ctx = EditCtx(job_id=job_id, out_dir=out_dir)
         pdf = None
         fit_info: Dict = {}
         if has_tex:
             # compile (repairing) → calibrate the measured spacing → fit every source page to its
-            # page: the same passes the CLI runs (pagefit.finish)
+            # page using the connected browser worker.
             from . import pagefit as PF
             _set(stage="compiling", message="Compiling and fitting the pages…", progress=0.35)
             tex, lm, pdf, fit_info = await PF.finish(ctx, extract, doc_model, tex, lm, compile_tex)
