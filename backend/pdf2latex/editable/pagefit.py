@@ -1,19 +1,10 @@
-"""
-pagefit.py — The measured compile passes of an editable conversion, shared by the job and the CLI.
-
-    compile_with_repair → calibrate_heading_spacing → page fit (overflow loop) → (gates, polish)
-
-The job runs them through the shared compile queue (``pipeline.compile_tex``); the CLI through
-``sync_compile_tex`` (pdflatex in the output directory). Both count their compiles, so a CLI run
-measures exactly what production does.
-"""
+"""Measured page fitting using browser verification via pipeline.compile_tex."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import re
-import subprocess
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -35,29 +26,6 @@ class Counter:
         self.n += 1
         return await self.inner(ctx, tex, timeout)
 
-
-def sync_compile_tex(ctx, tex: str, timeout: int) -> Tuple[Optional[bytes], str]:
-    """pdflatex in ctx.out_dir, strict as the job's compile: a PDF made despite errors fails."""
-    out = Path(ctx.out_dir)
-    (out / "main.tex").write_text(tex, encoding="utf-8")
-    pdf = out / "main.pdf"
-    if pdf.exists():
-        pdf.unlink()
-    try:
-        r = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
-                            "main.tex"], cwd=str(out), capture_output=True, text=True,
-                           timeout=timeout, errors="replace")
-        log = r.stdout
-    except subprocess.TimeoutExpired:
-        return None, "Compilation timed out."
-    errors = [ln for ln in log.splitlines() if ln.startswith("!") or re.search(r"\.tex:\d+:", ln)]
-    if r.returncode != 0 or errors or not pdf.exists():
-        return None, log
-    return pdf.read_bytes(), log
-
-
-async def async_sync_compile(ctx, tex: str, timeout: int):
-    return await asyncio.to_thread(sync_compile_tex, ctx, tex, timeout)
 
 
 async def finish(ctx, extract, doc: EditDoc, tex: str, lm: LineMap,
