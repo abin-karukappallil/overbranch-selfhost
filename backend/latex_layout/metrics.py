@@ -2,7 +2,7 @@
 metrics.py — How wide a string will be in the TeX font that sets it.
 
 Widths come from the real font files of the TeX distribution (located with
-kpsewhich), so a measurement matches what pdfLaTeX will produce: helvet is the
+runtime_asset), so a measurement matches what pdfLaTeX will produce: helvet is the
 URW Nimbus Sans clone, carlito is metric-compatible with Calibri, and so on.
 When a file is missing the PDF Base-14 metrics stand in (Helvetica, Times and
 Courier are exactly what helvet / mathptmx / courier load).
@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import logging
 import re
-import shutil
-import subprocess
 from functools import lru_cache
 from typing import Dict, Optional, Tuple
 
@@ -48,19 +46,14 @@ _FAMILY_CLASS = {
 
 
 @lru_cache(maxsize=256)
-def kpsewhich(name: str) -> Optional[str]:
-    if not shutil.which("kpsewhich"):
-        return None
-    try:
-        proc = subprocess.run(["kpsewhich", name], capture_output=True, timeout=10)
-        out = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
-    except Exception:
-        return None
-    return out or None
+def runtime_asset(name: str) -> Optional[str]:
+    from pathlib import Path
+    asset = Path(__file__).resolve().parents[2] / "public/browser-tex/runtime/packages" / Path(name).name
+    return str(asset) if asset.is_file() else None
 
 
 def tex_package_available(pkg: str) -> bool:
-    return kpsewhich(f"{pkg}.sty") is not None
+    return runtime_asset(f"{pkg}.sty") is not None
 
 
 @lru_cache(maxsize=64)
@@ -70,7 +63,7 @@ def _font(family: str, bold: bool, italic: bool):
     idx = (1 if bold else 0) + (2 if italic else 0)
     files = _FILES.get(family)
     if files:
-        path = kpsewhich(files[idx]) or (kpsewhich(files[idx & 1]) if idx >= 2 else None)
+        path = runtime_asset(files[idx]) or (runtime_asset(files[idx & 1]) if idx >= 2 else None)
         if path:
             try:
                 return pymupdf.Font(fontfile=path)
