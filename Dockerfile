@@ -1,33 +1,9 @@
-# ============================================================
-# OverBranch Self-Host — application image
-# ============================================================
-# Thin layer over the published TeX base (docker/texlive.Dockerfile, built by
-# .github/workflows/texlive-base.yml). Runs Next.js (3000), the FastAPI LaTeX
-# engine (8000) and the embedded Gemini Web2API proxy (8081).
-#
-# TeX Live and fonts are NOT built here: they come from the base image, which
-# CI builds and smoke-tests once per release. CI passes the digest-pinned ref
-# from docker/texlive-base.lock; the default below is only for a bare
-# `docker build .`.
-# ============================================================
-
-ARG TEX_BASE=ghcr.io/overbranch/overbranch-texlive:2026
-FROM ${TEX_BASE} AS app
-
-ENV DEBIAN_FRONTEND=noninteractive
+FROM node:22-bookworm-slim AS app
 ENV NEXT_TELEMETRY_DISABLED=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl python3 python3-pip build-essential python3-dev libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
 
-# 1. Assert the base is the TeX Live this app needs. minted only works at
-#    runtime on TeX Live >= 2025 (latexminted is allow-listed in restricted
-#    shell-escape; backend/compiler.py never passes -shell-escape).
-RUN pdflatex --version | head -1 | grep -qi "pdfTeX" && \
-    kpsewhich beamer.cls && \
-    kpsewhich tikz.sty && \
-    test "$(kpsewhich -var-value shell_escape)" = "p" && \
-    kpsewhich -var-value shell_escape_commands | tr ',' '\n' | grep -qx latexminted && \
-    echo "TeX Live Base Assertions PASSED"
-
-# 2. Bun (pinned to the version that wrote bun.lock)
 RUN npm install -g bun@1.3.5
 
 WORKDIR /app
@@ -58,6 +34,7 @@ RUN python3 -m pip install \
 
 # 6. Application source (.dockerignore keeps host databases and binaries out)
 COPY . .
+RUN test -s public/browser-tex/runtime/manifest.json
 
 # 7. Zero-configuration production environment.
 #    OVERBRANCH_DATA_DIR is a Docker volume holding the SQLite DB and its
