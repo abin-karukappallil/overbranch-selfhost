@@ -1,29 +1,30 @@
 # OverBranch Self-Host Edition
 
-> **100% local, single-user, zero-configuration agentic LaTeX IDE.**
-> Runs in Docker on Linux, macOS (Intel + Apple Silicon) and Windows. Nothing to install on your machine except Docker.
+Run OverBranch on your computer. LaTeX compiles in your browser.
 
----
+## Start with one command
 
-## Install
+Open **Terminal** on macOS or Linux, or **PowerShell** on Windows. Copy the command for your system, paste it, and press **Enter**. You can do this without downloading the repository.
 
 **Linux / macOS / WSL / Git Bash**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/overbranch/overbranch-selfhost/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/abin-karukappallil/overbranch-selfhost/main/install.sh | bash
 ```
 
 **Windows (PowerShell)**
 ```powershell
-irm https://raw.githubusercontent.com/overbranch/overbranch-selfhost/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/abin-karukappallil/overbranch-selfhost/main/install.ps1 | iex
 ```
 
-Then open **<http://localhost:3000>**.
+When setup finishes, open **[localhost:3000](http://localhost:3000)** in Chrome or Edge. The first time you open a project, the browser downloads about 516 MiB of LaTeX tools. Let it finish before closing the tab.
 
-The installer installs Docker if it is missing, **pulls a prebuilt, CI-tested image** (no compiling on your machine), starts it, and adds an `overbranch` command. The first pull is a few GB (a complete TeX Live and font set); later updates are small.
+The installer downloads the app and tries to install Docker if needed. If Docker Desktop asks you to restart or accept its terms, finish setup, open Docker Desktop, and run the same command again.
 
-> **Windows:** a fresh Docker Desktop install needs a restart and a one-time launch to accept its licence and enable WSL2. The installer stops and tells you when that is needed; run `overbranch` again afterwards.
+**Next time**, open a new terminal and type `overbranch` to start or `overbranch stop` to stop.
 
-### Already have Docker?
+### Already cloned this repository and have Docker running?
+
+From the repository folder, run
 
 ```bash
 docker compose up -d
@@ -53,16 +54,17 @@ Two Docker named volumes, identical on every OS: `overbranch-data` (SQLite datab
 
 | Goal | Command |
 | :-- | :-- |
-| Rebuild just the app (minutes; still pulls the TeX base) | `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build` |
-| Build everything incl. TeX Live (30-60 min, ~20 GB free) | `docker build -f docker/texlive.Dockerfile -t overbranch-texlive:local .` then `docker compose -f docker-compose.yml -f docker-compose.texlive.yml up -d --build` |
+| Build from source with prepared runtime | `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build` |
 
 ## What's in the image
 
-- **TeX Live 2026, scheme-full** from the upstream installer: `pdflatex`, `xelatex`, `lualatex`, `latexmk`, `biber`, `makeindex`, `makeglossaries`, `synctex`, plus every CTAN package (beamer, tikz/pgf, pgfplots, siunitx, newtx, tcolorbox, glossaries, ...). `minted` works under TeX Live's restricted shell-escape via `latexminted`; no special flags needed.
-- **Fonts**: metric-compatible Carlito, Caladea, Arimo, Tinos, Cousine, Liberation, DejaVu; TeX Gyre, Latin Modern, EB Garamond, Fira, Roboto, Lato, Inconsolata, IBM Plex, STIX Two; Noto (incl. CJK), IPA, Nanum, WenQuanYi, Arphic, Indic, Arabic, Thai and SIL families; Microsoft core fonts. Missing proprietary fonts are substituted automatically at compile time.
-- **Services** (one container): Next.js on `3000`, FastAPI TeX engine on `8000`, Gemini Web2API proxy on `8081`.
+- Browser pdfTeX handles compatible documents. Unkernel runs TeX Live for complex projects, XeLaTeX, LuaLaTeX and bibliography tools. Use current Chromium on localhost or trusted HTTPS. Allow about 516 MiB for Core and additional browser storage for project data.
+- Keep the initiating tab open for AI and PDF import verification. TeX runs locally. Verification PDFs and logs go back to the selfhost API for comparison and repairs.
+- The container runs Next.js on 3000, FastAPI on 8000 and Gemini Web2API on 8081.
 
-Every release is built natively for amd64 and arm64 in CI, which fails if the font gate, any of the engine smoke compiles (including minted without `-shell-escape`), or the runtime health checks fail.
+For source builds, extract the runtime into `public/browser-tex/runtime/` or follow [the builder instructions](docker/browser-tex/README.md). To package the runtime for CI, run `tar -C public/browser-tex/runtime -czf runtime.tar.gz .` and configure repository variables `BROWSER_TEX_RUNTIME_URL` and `BROWSER_TEX_RUNTIME_SHA256` with its download URL and SHA-256 digest. The app workflow verifies and bundles this archive on both architectures.
+
+CI builds amd64 and arm64 images, checks application health and the runtime catalog, and verifies that the application container has no installed pdfLaTeX or latexmk.
 
 ## Troubleshooting
 
@@ -76,11 +78,9 @@ Every release is built natively for amd64 and arm64 in CI, which fails if the fo
 ```
 docker-compose.yml          pull-only default (GHCR image + named volumes)
 docker-compose.build.yml    opt-in: build the app image locally
-docker-compose.texlive.yml  opt-in: build the TeX base locally too
-Dockerfile                  app image (FROM the published TeX base)
-docker/texlive.Dockerfile   TeX Live + fonts base, with font gate and smoke compiles
-docker/texlive-base.lock    the base image the app image is built from
-.github/workflows/          CI: multi-arch base + app images -> GHCR
+Dockerfile                  app image with static browser runtime
+docker/browser-tex/         browser image builder and smoke tests
+.github/workflows/          CI: multi-arch app images -> GHCR
 install.sh / install.ps1    installer and `overbranch` CLI
 entrypoint.sh               starts Web2API, FastAPI and Next.js
 backend/ app/ components/   FastAPI engine and Next.js UI
