@@ -16,30 +16,8 @@ env:
   APP_IMAGE: ghcr.io/${{ github.repository_owner }}/overbranch-selfhost
 
 jobs:
-  base:
-    runs-on: ubuntu-24.04
-    outputs:
-      ref: ${{ steps.lock.outputs.ref }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - id: lock
-        run: |
-          set -euo pipefail
-          . ./docker/texlive-base.lock
-          : "${TEX_BASE_IMAGE:?}" "${TEX_BASE_TAG:?}"
-          # Read from git so a checkout at commit X reproduces CI's base at X.
-          # name:tag@digest once the base has been published and pinned.
-          REF="${TEX_BASE_IMAGE}:${TEX_BASE_TAG}"
-          [ -n "${TEX_BASE_DIGEST:-}" ] && REF="${REF}@${TEX_BASE_DIGEST}"
-          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
-          # docker-compose.build.yml carries the same default; keep them in step.
-          grep -q "${TEX_BASE_IMAGE}:" docker-compose.build.yml
-
   build:
     name: build ${{ matrix.arch }}
-    needs: [base]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
@@ -68,21 +46,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Assert base is reachable and recent enough
+      - name: Fetch verified browser runtime
+        env:
+          URL: ${{ vars.BROWSER_TEX_RUNTIME_URL }}
+          SHA256: ${{ vars.BROWSER_TEX_RUNTIME_SHA256 }}
         run: |
-          set -euo pipefail
-          REF='${{ needs.base.outputs.ref }}'
-          if ! docker buildx imagetools inspect "$REF" >/dev/null 2>&1; then
-            echo "::error::TeX base image $REF was not found. Run the 'texlive-base' workflow first (and make the package public or keep this repo linked), then pin it in docker/texlive-base.lock."
-            exit 1
-          fi
-          # For a multi-arch index buildx returns a map keyed by platform.
-          YEAR="$(docker buildx imagetools inspect "$REF" --format '{{json .Image}}' \
-            | jq -r '(if .config then . else (to_entries[0].value) end) | .config.Labels["org.overbranch.texlive"] // empty')"
-          echo "base TeX Live: ${YEAR:-<missing label>}"
-          # >= 2025 is a hard requirement: only then is latexminted allow-listed
-          # in restricted shell-escape, which is how the app runs minted.
-          test -n "$YEAR" && test "$YEAR" -ge 2025
+          curl -fsSL --retry 3 "$URL" -o /tmp/runtime.tar.gz
+          echo "$SHA256  /tmp/runtime.tar.gz" | sha256sum -c -
+          mkdir -p public/browser-tex/runtime
+          tar -xzf /tmp/runtime.tar.gz -C public/browser-tex/runtime
 
       - name: Build and push by digest
         id: build
@@ -91,14 +63,11 @@ jobs:
           context: .
           file: Dockerfile
           platforms: ${{ matrix.platform }}
-          build-args: |
-            TEX_BASE=${{ needs.base.outputs.ref }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.description=OverBranch self-hosted LaTeX IDE
             org.opencontainers.image.licenses=MIT
-            org.overbranch.texlive.base=${{ needs.base.outputs.ref }}
           outputs: type=image,name=${{ env.APP_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=app-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=app-${{ matrix.arch }}
@@ -121,8 +90,8 @@ jobs:
           # procps is not in the image: scan /proc (the [x] trick keeps grep from matching itself)
           docker exec ob sh -c 'grep -qa "[u]vicorn" /proc/[0-9]*/cmdline && grep -qa "[g]emini-web2api" /proc/[0-9]*/cmdline'
           docker exec ob sh -c 'echo "$OVERBRANCH_DATA_DIR" | grep -q "^/app/data$" && test -f /app/data/overbranch.db'
-          # minted WITHOUT -shell-escape, exactly as backend/compiler.py runs it
-          docker exec ob sh -c 'cd /usr/local/share/overbranch/smoke-tests && latexmk -pdf -interaction=nonstopmode mint.tex && test -f mint.pdf'
+          curl -fsS http://localhost:3000/browser-tex/runtime/manifest.json | jq -e '.images[0].profile == "core"'
+          docker exec ob sh -c '! command -v pdflatex && ! command -v latexmk'
           docker rm -f ob
 
       - name: Export digest
