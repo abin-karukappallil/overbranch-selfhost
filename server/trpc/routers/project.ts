@@ -72,19 +72,6 @@ export const projectRouter = router({
         });
       }
 
-      try {
-        const backendUrl = 'http://localhost:8000';
-        await fetch(`${backendUrl}/api/compile`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            latex_code: input.rawCode,
-            project_id: input.projectId,
-          }),
-        });
-      } catch (compileErr) {
-        console.warn('Background auto-compile trigger note:', compileErr);
-      }
 
       return {
         success: true,
