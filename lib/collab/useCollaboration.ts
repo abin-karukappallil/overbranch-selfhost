@@ -23,6 +23,7 @@ export function useCollaboration(_options?: any) {
   const undo = useCallback(() => false, []);
   const redo = useCallback(() => false, []);
   const getText = useCallback(() => null, []);
+  const getLoadedTexts = useCallback(() => new Map<string,string>(), []);
   const reconnect = useCallback(() => {}, []);
 
   return {
@@ -42,6 +43,7 @@ export function useCollaboration(_options?: any) {
     undo,
     redo,
     getText,
+    getLoadedTexts,
     reconnect,
   };
 }
